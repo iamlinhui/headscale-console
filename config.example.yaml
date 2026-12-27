@@ -7,6 +7,8 @@ server:
   port: 3080
   origin: http://127.0.0.1:3080
   secure_cookie: false
+  # Reverse-proxy CIDRs allowed to supply X-Forwarded-For for rate limiting.
+  trusted_proxies: []
 auth:
   username: admin
   # Generate with: pnpm hash-password

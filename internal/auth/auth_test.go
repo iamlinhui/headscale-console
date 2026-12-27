@@ -9,6 +9,7 @@ import (
 	"meshconsole/internal/config"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -26,12 +27,42 @@ func TestNodeHashCompatibility(t *testing.T) {
 		t.Fatal("wrong password accepted")
 	}
 	hash, e := HashPassword("new-password-123")
-	if e != nil {
-		t.Fatal(e)
+	if e != nil || !strings.HasPrefix(hash, "scrypt$32768$8$1$") {
+		t.Fatalf("expected N=32768 hash, got %q (%v)", hash, e)
 	}
 	good, e = VerifyPassword("new-password-123", hash)
 	if e != nil || !good {
 		t.Fatal("roundtrip failed")
+	}
+}
+
+func TestTrustedProxiesClientIP(t *testing.T) {
+	cfg := config.Config{
+		Username: "admin", PasswordHash: nodeHash, Origin: "http://127.0.0.1:3080",
+		SessionTTL: time.Hour, LoginRateLimit: 1, LoginRateWindow: time.Minute,
+	}
+	m := New(cfg)
+	reqA := httptest.NewRequest("POST", "/api/auth/login", nil)
+	reqA.RemoteAddr = "172.17.0.1:5000"
+	reqA.Header.Set("X-Forwarded-For", "198.51.100.10")
+	// Without TrustedProxies, X-Forwarded-For must be ignored.
+	if got := m.clientIP(reqA); got != "172.17.0.1" {
+		t.Fatalf("untrusted XFF accepted: %s", got)
+	}
+	cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("172.16.0.0/12")}
+	m = New(cfg)
+	reqSpoof := httptest.NewRequest("POST", "/api/auth/login", nil)
+	reqSpoof.RemoteAddr = "172.17.0.1:5000"
+	reqSpoof.Header.Set("X-Forwarded-For", "203.0.113.99, 198.51.100.10")
+	// Rightmost untrusted IP wins (prevents left-side spoofing).
+	if got := m.clientIP(reqSpoof); got != "198.51.100.10" {
+		t.Fatalf("wrong clientIP: %s", got)
+	}
+	reqDirect := httptest.NewRequest("POST", "/api/auth/login", nil)
+	reqDirect.RemoteAddr = "198.51.100.77:5000"
+	reqDirect.Header.Set("X-Forwarded-For", "203.0.113.99")
+	if got := m.clientIP(reqDirect); got != "198.51.100.77" {
+		t.Fatalf("non-proxy caller spoofed XFF: %s", got)
 	}
 }
 
@@ -108,8 +139,8 @@ func TestCaptchaPrivacyOriginAndGIF(t *testing.T) {
 		t.Fatal(e)
 	}
 	g, e := gif.DecodeAll(bytes.NewReader(data))
-	if e != nil || len(g.Image) != 4 {
-		t.Fatalf("invalid gif %v", e)
+	if e != nil || len(g.Image) != captcha.FrameCount || g.Config.Width != captcha.Width || g.Config.Height != captcha.Height {
+		t.Fatalf("invalid gif %v (frames=%d %dx%d)", e, len(g.Image), g.Config.Width, g.Config.Height)
 	}
 	cookie := w.Result().Cookies()[0]
 	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 120 {
@@ -117,6 +148,15 @@ func TestCaptchaPrivacyOriginAndGIF(t *testing.T) {
 	}
 	if Date := b["expiresAt"].(string); Date == "" {
 		t.Fatal("expiry")
+	}
+}
+func TestAlphanumericCaptchaLogin(t *testing.T) {
+	cfg := config.Config{Username: "admin", PasswordHash: nodeHash, Origin: "http://127.0.0.1:3080", SessionTTL: time.Hour, LoginRateLimit: 100, LoginRateWindow: time.Minute}
+	f := &fixture{t: t, now: time.Now()}
+	f.m = New(cfg, WithNow(func() time.Time { return f.now }), WithCaptchaFactory(func() (string, []byte, error) { return captcha.Generate("A3K8") }))
+	id, c := f.claim(nil)
+	if w := f.login(id, c, " a3k8 ", "NodeCompatible-password!"); w.Code != 200 {
+		t.Fatalf("alphanumeric captcha login failed: %d %s", w.Code, w.Body.String())
 	}
 }
 func TestCaptchaMissingWrongReplayAndExpiry(t *testing.T) {

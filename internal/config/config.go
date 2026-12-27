@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ type Config struct {
 	Port                 int
 	Origin               string
 	SecureCookie         bool
+	TrustedProxies       []netip.Prefix
 	Username             string
 	PasswordHash         string
 	HeadscaleURL         string
@@ -28,17 +30,15 @@ type Config struct {
 	SessionTTL           time.Duration
 	LoginRateLimit       int
 	LoginRateWindow      time.Duration
-	DistDir              string
 	ConfigPath           string
 	ConfigWriteEnabled   bool
 	ConfigTestExecutable string
 	ApplyExecutable      string
-	DataDir              string
 }
 
 func ValidatePasswordHash(value string) error {
 	p := strings.Split(value, "$")
-	if len(p) != 6 || p[0] != "scrypt" || p[1] != "16384" || p[2] != "8" || p[3] != "1" {
+	if len(p) != 6 || p[0] != "scrypt" || (p[1] != "16384" && p[1] != "32768" && p[1] != "65536") || p[2] != "8" || p[3] != "1" {
 		return errors.New("invalid password hash format")
 	}
 	for i, n := range []int{16, 64} {
@@ -49,9 +49,42 @@ func ValidatePasswordHash(value string) error {
 	}
 	return nil
 }
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		s := strings.TrimSpace(part)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, errors.New("invalid TRUSTED_PROXIES")
+			}
+			out = append(out, p.Masked())
+		} else {
+			addr, err := netip.ParseAddr(s)
+			if err != nil {
+				return nil, errors.New("invalid TRUSTED_PROXIES")
+			}
+			bits := 32
+			if addr.Is6() {
+				bits = 128
+			}
+			out = append(out, netip.PrefixFrom(addr, bits))
+		}
+	}
+	return out, nil
+}
+
 func LoadEnv() (Config, error) { return Load(os.Getenv) }
 func Load(getenv func(string) string) (Config, error) {
-	c := Config{Host: "127.0.0.1", Port: 3080, SessionTTL: time.Hour, LoginRateLimit: 10, LoginRateWindow: 900 * time.Second, DistDir: "internal/webassets/static/dist", DataDir: "data", PolicyMode: "unknown"}
+	c := Config{Host: "127.0.0.1", Port: 3080, SessionTTL: time.Hour, LoginRateLimit: 10, LoginRateWindow: 900 * time.Second, PolicyMode: "unknown"}
 	secret := func(name string) (string, error) {
 		v, f := getenv(name), getenv(name+"_FILE")
 		if v != "" && f != "" {
@@ -193,7 +226,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.PolicyMode != "file" && c.PolicyMode != "database" && c.PolicyMode != "unknown" {
 		return c, errors.New("invalid HEADSCALE_POLICY_MODE")
 	}
-	for name, target := range map[string]*string{"DIST_DIR": &c.DistDir, "DATA_DIR": &c.DataDir, "HEADSCALE_CONFIG_PATH": &c.ConfigPath, "CONFIG_TEST_EXECUTABLE": &c.ConfigTestExecutable, "APPLY_EXECUTABLE": &c.ApplyExecutable} {
+	if c.TrustedProxies, err = parseTrustedProxies(getenv("TRUSTED_PROXIES")); err != nil {
+		return c, err
+	}
+	for name, target := range map[string]*string{"HEADSCALE_CONFIG_PATH": &c.ConfigPath, "CONFIG_TEST_EXECUTABLE": &c.ConfigTestExecutable, "APPLY_EXECUTABLE": &c.ApplyExecutable} {
 		if v := getenv(name); v != "" {
 			*target = v
 		}

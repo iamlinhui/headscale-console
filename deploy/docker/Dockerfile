@@ -24,4 +24,5 @@ ENV APP_ENV=production HOST=0.0.0.0 PORT=3080
 COPY --from=backend /console /app/console
 COPY --from=backend /hash-password /app/hash-password
 EXPOSE 3080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/app/console", "-healthcheck"]
 ENTRYPOINT ["/app/console"]

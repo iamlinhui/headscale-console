@@ -54,3 +54,16 @@ func TestFileFailsClosed(t *testing.T) {
 		t.Fatal("missing file accepted")
 	}
 }
+
+func TestTrustedProxiesYAML(t *testing.T) {
+	p := fileFixture(t, strings.Replace(baseYAML(), "  secure_cookie: false\n", "  secure_cookie: false\n  trusted_proxies:\n    - 127.0.0.1/32\n    - 172.16.0.0/12\n", 1))
+	c, e := LoadFile(p, func(string) (string, bool) { return "", false })
+	if e != nil || len(c.TrustedProxies) != 2 {
+		t.Fatalf("yaml trusted_proxies: %v %v", c.TrustedProxies, e)
+	}
+	override := map[string]string{"TRUSTED_PROXIES": "10.0.0.1"}
+	c, e = LoadFile(p, func(k string) (string, bool) { v, ok := override[k]; return v, ok })
+	if e != nil || len(c.TrustedProxies) != 1 || c.TrustedProxies[0].String() != "10.0.0.1/32" {
+		t.Fatalf("env override trusted_proxies: %v %v", c.TrustedProxies, e)
+	}
+}

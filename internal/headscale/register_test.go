@@ -9,7 +9,7 @@ import (
 
 func TestAuthIDRegisterUsesActualUsernameAndStripsNodeSecrets(t *testing.T) {
 	calls := 0
-	c := fixture(t, "0.29.7", "database", func(w http.ResponseWriter, r *http.Request) {
+	c := fixture(t, "0.29.9", "database", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/user":
 			w.Write([]byte(`{"users":[{"id":"7","name":"alice"}]}`))
@@ -36,14 +36,14 @@ func TestAuthIDRegisterUsesActualUsernameAndStripsNodeSecrets(t *testing.T) {
 }
 func TestRegistrationValidationAndVersionGate(t *testing.T) {
 	for _, body := range []string{`{"authId":"hskey-api-ABCDEFGH1234","userId":"7"}`, `{"authId":"hskey-authreq-","userId":"7"}`, `{"authId":"hskey-authreq-ABCDEFGH1234","userId":"../7"}`} {
-		c := fixture(t, "0.29.7", "database", func(w http.ResponseWriter, r *http.Request) { t.Fatal("invalid input reached upstream") })
+		c := fixture(t, "0.29.9", "database", func(w http.ResponseWriter, r *http.Request) { t.Fatal("invalid input reached upstream") })
 		assertStatus(t, call(c, "POST", "/api/devices/register", body), 400)
 	}
 	c := fixture(t, "0.28.0", "database", func(w http.ResponseWriter, r *http.Request) { t.Fatal("unsupported registration sent") })
 	assertStatus(t, call(c, "POST", "/api/devices/register", `{"authId":"hskey-authreq-ABCDEFGH1234","userId":"7"}`), 422)
 }
 func TestRegistrationFailuresRemainSafeAndUnknownUserRejected(t *testing.T) {
-	c := fixture(t, "0.29.7", "database", func(w http.ResponseWriter, r *http.Request) {
+	c := fixture(t, "0.29.9", "database", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/user" {
 			w.Write([]byte(`{"users":[{"id":"7","name":"alice"}]}`))
 			return

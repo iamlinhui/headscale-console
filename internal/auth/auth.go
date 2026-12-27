@@ -16,6 +16,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,12 +134,49 @@ func (m *Manager) getCookie(r *http.Request, pre bool) string {
 	}
 	return found
 }
-func socketIP(r *http.Request) string {
-	host, _, e := net.SplitHostPort(r.RemoteAddr)
-	if e == nil {
+func isTrustedProxy(addr netip.Addr, proxies []netip.Prefix) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range proxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	remote, parseErr := netip.ParseAddr(host)
+	if len(m.cfg.TrustedProxies) == 0 || parseErr != nil || !isTrustedProxy(remote, m.cfg.TrustedProxies) {
 		return host
 	}
-	return r.RemoteAddr
+	xffValues := r.Header.Values("X-Forwarded-For")
+	if len(xffValues) == 0 {
+		return host
+	}
+	var chain []netip.Addr
+	for _, h := range xffValues {
+		for _, part := range strings.Split(h, ",") {
+			if addr, e := netip.ParseAddr(strings.TrimSpace(part)); e == nil {
+				chain = append(chain, addr.Unmap())
+			}
+		}
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		if !isTrustedProxy(chain[i], m.cfg.TrustedProxies) {
+			return chain[i].String()
+		}
+	}
+	if len(chain) > 0 {
+		return chain[0].String()
+	}
+	return host
 }
 func (m *Manager) originOK(r *http.Request) bool {
 	values := r.Header.Values("Origin")
@@ -282,7 +320,7 @@ func (m *Manager) issueCaptcha(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneLocked()
-	ok, retry := m.rateLocked(m.captchaAttempts, socketIP(r), 20, time.Minute)
+	ok, retry := m.rateLocked(m.captchaAttempts, m.clientIP(r), 20, time.Minute)
 	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
 		fail(w, 429, "rate_limited")
@@ -297,15 +335,9 @@ func (m *Manager) issueCaptcha(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer, img, e := m.factory()
-	if e != nil || len(answer) != 4 || len(img) > 150000 || len(img) < 6 || string(img[:6]) != "GIF89a" {
+	if e != nil || !captcha.ValidAnswer(answer) || len(img) > 150000 || len(img) < 6 || string(img[:6]) != "GIF89a" {
 		fail(w, 500, "internal_error")
 		return
-	}
-	for _, c := range answer {
-		if c < 'A' || c > 'Z' {
-			fail(w, 500, "internal_error")
-			return
-		}
 	}
 	if binding == "" {
 		binding, e = randomToken()
@@ -334,7 +366,7 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	binding := m.getCookie(r, true)
 	owned, has := m.challenges[binding]
 	delete(m.challenges, binding)
-	ok, retry := m.rateLocked(m.loginAttempts, socketIP(r), m.cfg.LoginRateLimit, m.cfg.LoginRateWindow)
+	ok, retry := m.rateLocked(m.loginAttempts, m.clientIP(r), m.cfg.LoginRateLimit, m.cfg.LoginRateWindow)
 	m.mu.Unlock()
 	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))

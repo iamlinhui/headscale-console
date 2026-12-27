@@ -3,6 +3,8 @@ package configstore
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 )
 
@@ -78,13 +80,18 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request, owner string) 
 	}
 }
 func decode(w http.ResponseWriter, r *http.Request, out any) bool {
-	if r.Header.Get("Content-Type") != "application/json" {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
 		respond(w, 415, map[string]string{"error": "invalid_request"})
 		return false
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
 	d.DisallowUnknownFields()
 	if d.Decode(out) != nil {
+		respond(w, 400, map[string]string{"error": "invalid_request"})
+		return false
+	}
+	if d.Decode(&struct{}{}) != io.EOF {
 		respond(w, 400, map[string]string{"error": "invalid_request"})
 		return false
 	}

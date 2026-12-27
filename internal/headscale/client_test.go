@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const testSecret = "MANAGEMENT_SECRET_DO_NOT_RETURN"
@@ -80,7 +81,7 @@ func TestDevicesNormalizeAndStripSecrets(t *testing.T) {
 	}
 }
 func TestConnectionUsesActualVersionAndHealth(t *testing.T) {
-	for _, v := range []string{"0.28.0", "v0.29.5"} {
+	for _, v := range []string{"0.28.0", "v0.29.9"} {
 		c := fixture(t, v, "database", func(w http.ResponseWriter, r *http.Request) { t.Fatal(r.URL.Path) })
 		r := call(c, "GET", "/api/connection", "")
 		assertStatus(t, r, 200)
@@ -90,7 +91,7 @@ func TestConnectionUsesActualVersionAndHealth(t *testing.T) {
 			Capabilities struct{ Read, Write, PolicyCheck, PolicyWrite, Keys bool }
 		}
 		json.Unmarshal(r.Body.Bytes(), &out)
-		if out.Version != v || !out.Connected || !out.Capabilities.Read || !out.Capabilities.Keys || out.Capabilities.PolicyWrite != (v == "v0.29.5") {
+		if out.Version != v || !out.Connected || !out.Capabilities.Read || !out.Capabilities.Keys || out.Capabilities.PolicyWrite != (v == "v0.29.9") {
 			t.Fatal(r.Body.String())
 		}
 	}
@@ -245,6 +246,86 @@ func TestPreauthKeysVersionFieldsAndMasking(t *testing.T) {
 		assertStatus(t, call(c, "POST", "/api/keys/44/expire", `{}`), 200)
 	}
 }
+func TestCreateKeyOptionalNameEphemeralAndTags(t *testing.T) {
+	c := fixture(t, "0.29.9", "database", func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		json.NewDecoder(r.Body).Decode(&b)
+		if b["ephemeral"] != true {
+			t.Fatalf("expected ephemeral=true: %v", b)
+		}
+		tags := b["aclTags"].([]any)
+		if len(tags) != 2 || tags[0] != "tag:ci" || tags[1] != "tag:prod" {
+			t.Fatalf("unexpected tags: %v", tags)
+		}
+		io.WriteString(w, `{"preAuthKey":{"id":"99","key":"EPHEMERAL_KEY","expiration":"2099-01-01T00:00:00Z"}}`)
+	})
+	r := call(c, "POST", "/api/keys", `{"userId":"7","name":"","ttlDays":1,"reusable":false,"ephemeral":true,"tags":["ci","tag:prod"]}`)
+	assertStatus(t, r, 200)
+	if !strings.Contains(r.Body.String(), `"command":"tailscale up`) {
+		t.Fatal(r.Body.String())
+	}
+}
+func TestVersionCachingAndConnectionRefresh(t *testing.T) {
+	var verHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			verHits.Add(1)
+			io.WriteString(w, `{"version":"0.29.9"}`)
+		case "/api/v1/health":
+			io.WriteString(w, `{"databaseConnectivity":true}`)
+		case "/api/v1/node":
+			io.WriteString(w, `{"nodes":[]}`)
+		case "/api/v1/user":
+			io.WriteString(w, `{"users":[]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, testSecret, "https://headscale.example.com", "database")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, call(c, "GET", "/api/devices", ""), 200)
+	assertStatus(t, call(c, "GET", "/api/users", ""), 200)
+	if got := verHits.Load(); got != 1 {
+		t.Fatalf("expected 1 cached /version call, got %d", got)
+	}
+	// /api/connection must force-refresh /version.
+	assertStatus(t, call(c, "GET", "/api/connection", ""), 200)
+	if got := verHits.Load(); got != 2 {
+		t.Fatalf("expected /api/connection to refresh /version, got %d", got)
+	}
+	// Expiring cache triggers refresh on next call.
+	c.verExp = time.Now().Add(-time.Second)
+	assertStatus(t, call(c, "GET", "/api/devices", ""), 200)
+	if got := verHits.Load(); got != 3 {
+		t.Fatalf("expected expired cache to refresh /version, got %d", got)
+	}
+}
+func TestPolicyCheckReturnsSanitizedDetailOnlyForSafeJSON(t *testing.T) {
+	c := fixture(t, "0.29.9", "database", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		io.WriteString(w, `{"code":3,"message":"invalid policy line 4: unknown user \"ghost@\""}`)
+	})
+	r := call(c, "POST", "/api/policy/check", `{"policy":"{\"grants\":[]}"}`)
+	assertStatus(t, r, 400)
+	if !strings.Contains(r.Body.String(), "invalid policy line 4") {
+		t.Fatalf("expected sanitized detail, got %s", r.Body.String())
+	}
+	// Secret or stacktrace messages must be suppressed.
+	c2 := fixture(t, "0.29.9", "database", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		io.WriteString(w, `{"code":3,"message":"goroutine 1 panic with `+testSecret+`"}`)
+	})
+	r2 := call(c2, "POST", "/api/policy/check", `{"policy":"{\"grants\":[]}"}`)
+	assertStatus(t, r2, 400)
+	if strings.Contains(r2.Body.String(), "detail") || strings.Contains(r2.Body.String(), "goroutine") {
+		t.Fatalf("unsafe detail leaked: %s", r2.Body.String())
+	}
+}
 func TestPolicyServerCheckAndRevision(t *testing.T) {
 	policy := "{/* HuJSON comments allowed */\"grants\":[]}"
 	calls := []string{}
@@ -287,18 +368,38 @@ func TestPolicyModeAndVersionGates(t *testing.T) {
 	}
 }
 func TestCreateUserAndStrictPayload(t *testing.T) {
-	c := fixture(t, "0.29.5", "file", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/user" || r.Method != "POST" {
-			t.Fatal(r.URL.Path)
+	c := fixture(t, "0.29.9", "file", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/user" && r.Method == "POST":
+			var b map[string]string
+			json.NewDecoder(r.Body).Decode(&b)
+			if b["name"] == "noemail" {
+				if _, has := b["email"]; has {
+					t.Fatalf("empty email should be omitted: %v", b)
+				}
+				io.WriteString(w, `{"user":{"id":"100","name":"noemail"}}`)
+				return
+			}
+			if b["name"] != "anna" || b["email"] != "anna@example.com" || len(b) != 2 {
+				t.Fatal(b)
+			}
+			io.WriteString(w, `{"user":{"id":"99","name":"anna","email":"anna@example.com"}}`)
+		case r.URL.Path == "/api/v1/user/99/rename/anna-new" && r.Method == "POST":
+			io.WriteString(w, `{"user":{"id":"99","name":"anna-new","email":"anna@example.com"}}`)
+		case r.URL.Path == "/api/v1/user/99" && r.Method == "DELETE":
+			io.WriteString(w, `{}`)
+		default:
+			t.Fatal(r.Method, r.URL.Path)
 		}
-		var b map[string]string
-		json.NewDecoder(r.Body).Decode(&b)
-		if b["name"] != "anna" || b["email"] != "anna@example.com" || len(b) != 2 {
-			t.Fatal(b)
-		}
-		io.WriteString(w, `{"user":{"id":"99","name":"anna","email":"anna@example.com"}}`)
 	})
 	assertStatus(t, call(c, "POST", "/api/users", `{"name":"anna","email":"anna@example.com"}`), 200)
+	assertStatus(t, call(c, "POST", "/api/users", `{"name":"noemail","email":""}`), 200)
+	r := call(c, "POST", "/api/users/99/rename", `{"name":"anna-new"}`)
+	assertStatus(t, r, 200)
+	if !strings.Contains(r.Body.String(), "anna-new") {
+		t.Fatal(r.Body.String())
+	}
+	assertStatus(t, call(c, "DELETE", "/api/users/99", ""), 200)
 	for _, b := range []string{`{"name":"../x","email":"x@example.com"}`, `{"name":"anna","email":"bad"}`, `{"name":"anna","email":"anna@example.com","target":"http://evil"}`, `{"name":"anna","email":"anna@example.com"} {}`} {
 		assertStatus(t, call(c, "POST", "/api/users", b), 400)
 	}

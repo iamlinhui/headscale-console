@@ -67,7 +67,7 @@ func TestSecretsAndURLs(t *testing.T) {
 	}
 }
 func TestOriginAndHashValidation(t *testing.T) {
-	for k, value := range map[string]string{"HOST": "0.0.0.0", "PORT": "-1", "CONSOLE_ORIGIN": "https://console.example.com/path", "CONSOLE_PASSWORD_HASH": "bad", "APP_ENV": "test", "CONFIG_WRITE_ENABLED": "true"} {
+	for k, value := range map[string]string{"HOST": "0.0.0.0", "PORT": "-1", "CONSOLE_ORIGIN": "https://console.example.com/path", "CONSOLE_PASSWORD_HASH": "bad", "APP_ENV": "test", "CONFIG_WRITE_ENABLED": "true", "TRUSTED_PROXIES": "not-a-cidr"} {
 		v := basic()
 		v[k] = value
 		if _, e := Load(env(v)); e == nil {
@@ -78,5 +78,20 @@ func TestOriginAndHashValidation(t *testing.T) {
 	v["CONSOLE_ORIGIN"] = "http://evil.example"
 	if _, e := Load(env(v)); e == nil {
 		t.Fatal("development nonlocal origin")
+	}
+	v = basic()
+	v["TRUSTED_PROXIES"] = "127.0.0.1, 172.16.0.0/12"
+	c, e := Load(env(v))
+	if e != nil || len(c.TrustedProxies) != 2 || c.TrustedProxies[0].String() != "127.0.0.1/32" || c.TrustedProxies[1].String() != "172.16.0.0/12" {
+		t.Fatalf("trusted proxies: %v %v", c.TrustedProxies, e)
+	}
+	for _, n := range []string{"16384", "32768", "65536"} {
+		h := strings.Replace(testHash, "16384", n, 1)
+		if err := ValidatePasswordHash(h); err != nil {
+			t.Fatalf("expected valid scrypt N=%s: %v", n, err)
+		}
+	}
+	if err := ValidatePasswordHash(strings.Replace(testHash, "16384", "4096", 1)); err == nil {
+		t.Fatal("weak scrypt cost accepted")
 	}
 }

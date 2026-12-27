@@ -31,11 +31,19 @@ func TestFinalHeadscaleDeploymentIsConsistent(t *testing.T) {
 	}
 	compose := read("docker-compose.yml")
 	services := compose["services"].(map[string]any)
-	if services["headscale"].(map[string]any)["image"] != "headscale/headscale:0.29.7" {
+	if services["headscale"].(map[string]any)["image"] != "headscale/headscale:0.29.9" {
 		t.Fatal("version not pinned")
 	}
 	if !strings.Contains(services["headscale-console"].(map[string]any)["image"].(string), "promptness/headscale-console") {
 		t.Fatal("wrong repository")
+	}
+	env := services["headscale-console"].(map[string]any)["environment"].(map[string]any)
+	origin, _ := env["CONSOLE_ORIGIN"].(string)
+	if strings.Contains(origin, "holmes.cn") || !strings.Contains(origin, "https://headscale.example.com") {
+		t.Fatalf("unexpected default CONSOLE_ORIGIN: %q", origin)
+	}
+	if _, ok := services["headscale"].(map[string]any)["healthcheck"]; !ok {
+		t.Fatal("missing healthcheck on headscale service")
 	}
 	web := read("examples/console.docker.example.yaml")
 	if web["headscale"].(map[string]any)["policy_mode"] != "database" || web["server"].(map[string]any)["origin"] != "https://headscale.example.com" {
@@ -71,7 +79,7 @@ func TestFinalConsoleTemplateValidatesWithFixtureSecrets(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if c.Demo || !c.SecureCookie || c.PolicyMode != "database" || c.HeadscaleURL != "http://headscale:9981" {
+	if c.Demo || !c.SecureCookie || c.PolicyMode != "database" || c.HeadscaleURL != "http://headscale:9981" || len(c.TrustedProxies) == 0 {
 		t.Fatal("invalid final console config")
 	}
 }

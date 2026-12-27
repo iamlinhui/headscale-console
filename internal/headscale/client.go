@@ -29,20 +29,28 @@ type Client struct {
 	key, policyMode string
 	http            *http.Client
 	mutation        sync.Mutex
+	verMu           sync.Mutex
+	cachedVer       string
+	cachedMinor     int
+	verExp          time.Time
 }
 type apiError struct {
 	code   string
 	status int
+	detail string
 }
 
 func (e *apiError) Error() string { return e.code }
 
-var unavailable = &apiError{"headscale_unavailable", 502}
+var unavailable = &apiError{"headscale_unavailable", 502, ""}
 var noDatabasePolicy = errors.New("database_policy_not_initialized")
-var validation = &apiError{"validation_error", 400}
-var conflict = &apiError{"conflict", 409}
-var unsupported = &apiError{"unsupported_version", 422}
-var readOnly = &apiError{"policy_read_only", 409}
+var validation = &apiError{"validation_error", 400, ""}
+var conflict = &apiError{"conflict", 409, ""}
+var unsupported = &apiError{"unsupported_version", 422, ""}
+var readOnly = &apiError{"policy_read_only", 409, ""}
+
+const versionCacheTTL = 30 * time.Second
+
 var versionPattern = regexp.MustCompile(`^v?0\.(28|29)\.[0-9]+$`)
 var identifierPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)
@@ -114,7 +122,7 @@ func (c *Client) request(ctx context.Context, method, path string, payload, out 
 	if e != nil || len(data) > maxBody {
 		return unavailable
 	}
-	// Headscale v0.29.7 permits an uninitialized database policy at startup,
+	// Headscale v0.29.x permits an uninitialized database policy at startup,
 	// but GetPolicy returns this exact RPC error. Never treat generic 5xx as empty.
 	if method == "GET" && path == "/api/v1/policy" && c.policyMode == "database" && (res.StatusCode == 500 || res.StatusCode == 404) {
 		var rpc struct {
@@ -127,10 +135,15 @@ func (c *Client) request(ctx context.Context, method, path string, payload, out 
 	}
 	switch {
 	case res.StatusCode == 401 || res.StatusCode == 403:
-		return &apiError{"headscale_unauthorized", 502}
+		return &apiError{"headscale_unauthorized", 502, ""}
 	case res.StatusCode == 409:
 		return conflict
 	case res.StatusCode == 400 || res.StatusCode == 422:
+		if path == "/api/v1/policy/check" {
+			if detail := c.sanitizePolicyDetail(data); detail != "" {
+				return &apiError{"validation_error", 400, detail}
+			}
+		}
 		return validation
 	case res.StatusCode < 200 || res.StatusCode >= 300:
 		return unavailable
@@ -142,20 +155,81 @@ func (c *Client) request(ctx context.Context, method, path string, payload, out 
 	}
 	return nil
 }
-func (c *Client) version(ctx context.Context) (string, int, error) {
+
+func (c *Client) sanitizePolicyDetail(data []byte) string {
+	var rpc struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(data, &rpc) != nil {
+		return ""
+	}
+	msg := strings.TrimSpace(rpc.Message)
+	if msg == "" {
+		return ""
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(msg, c.key) || strings.Contains(lower, "traceback") || strings.Contains(lower, "goroutine") || strings.Contains(msg, "/etc/") || strings.Contains(msg, "/var/") || strings.Contains(msg, `C:\`) {
+		return ""
+	}
+	var b strings.Builder
+	prevSpace := false
+	for _, r := range msg {
+		if r < 0x20 || r == 0x7f {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		prevSpace = r == ' '
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	runes := []rune(cleaned)
+	if len(runes) > 240 {
+		cleaned = string(runes[:240]) + "…"
+	}
+	return cleaned
+}
+
+func (c *Client) clearVersionCache() {
+	c.verMu.Lock()
+	c.cachedVer = ""
+	c.cachedMinor = 0
+	c.verExp = time.Time{}
+	c.verMu.Unlock()
+}
+
+func (c *Client) version(ctx context.Context, forceRefresh bool) (string, int, error) {
+	if !forceRefresh {
+		c.verMu.Lock()
+		if c.cachedVer != "" && time.Now().Before(c.verExp) {
+			v, minor := c.cachedVer, c.cachedMinor
+			c.verMu.Unlock()
+			return v, minor, nil
+		}
+		c.verMu.Unlock()
+	}
 	var v struct {
 		Version string `json:"version"`
 	}
 	if e := c.request(ctx, "GET", "/version", nil, &v); e != nil {
+		c.clearVersionCache()
 		return "", 0, e
 	}
 	if !versionPattern.MatchString(v.Version) {
+		c.clearVersionCache()
 		return "", 0, unsupported
 	}
 	minor := 28
 	if strings.HasPrefix(strings.TrimPrefix(v.Version, "v"), "0.29.") {
 		minor = 29
 	}
+	c.verMu.Lock()
+	c.cachedVer = v.Version
+	c.cachedMinor = minor
+	c.verExp = time.Now().Add(versionCacheTTL)
+	c.verMu.Unlock()
 	return v.Version, minor, nil
 }
 func respond(w http.ResponseWriter, status int, value any) {
@@ -171,7 +245,12 @@ func fail(w http.ResponseWriter, e error) {
 		a = typed
 	}
 	messages := map[string]string{"headscale_unavailable": "无法连接 Headscale 服务。", "headscale_unauthorized": "Headscale 管理凭据无效或已过期。", "unsupported_version": "仅支持 Headscale 0.28.x 与 0.29.x 正式版本。", "validation_error": "请求参数或策略校验未通过。", "conflict": "数据已发生变化，请刷新后重试。", "policy_read_only": "当前策略模式或版本不允许发布策略。"}
-	respond(w, a.status, map[string]string{"error": a.code, "message": messages[a.code]})
+	payload := map[string]string{"error": a.code, "message": messages[a.code]}
+	if a.detail != "" {
+		payload["message"] = "策略校验未通过。"
+		payload["detail"] = a.detail
+	}
+	respond(w, a.status, payload)
 }
 func decode(w http.ResponseWriter, r *http.Request, out any) error {
 	if strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" {
@@ -390,7 +469,7 @@ func (c *Client) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		c.connection(w, r)
 		return
 	}
-	_, minor, e := c.version(r.Context())
+	_, minor, e := c.version(r.Context(), false)
 	if e != nil {
 		fail(w, e)
 		return
@@ -455,6 +534,14 @@ func (c *Client) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		c.registerDevice(w, r, minor)
 	case path == "users" && r.Method == "POST":
 		c.createUser(w, r)
+	case len(parts) == 2 && parts[0] == "users" && validID(parts[1]) && r.Method == "DELETE":
+		if e := c.request(r.Context(), "DELETE", "/api/v1/user/"+parts[1], nil, nil); e != nil {
+			fail(w, e)
+			return
+		}
+		respond(w, 200, map[string]bool{"ok": true})
+	case len(parts) == 3 && parts[0] == "users" && validID(parts[1]) && parts[2] == "rename" && r.Method == "POST":
+		c.renameUser(w, r, parts[1])
 	case len(parts) >= 2 && parts[0] == "devices" && validID(parts[1]):
 		c.deviceMutation(w, r, parts)
 	case len(parts) == 2 && parts[0] == "routes" && validID(parts[1]) && r.Method == "POST":
@@ -529,7 +616,7 @@ func (c *Client) Verify(ctx context.Context) error {
 }
 
 func (c *Client) connection(w http.ResponseWriter, r *http.Request) {
-	v, minor, e := c.version(r.Context())
+	v, minor, e := c.version(r.Context(), true)
 	if e != nil {
 		fail(w, e)
 		return
@@ -538,6 +625,7 @@ func (c *Client) connection(w http.ResponseWriter, r *http.Request) {
 		Database bool `json:"databaseConnectivity"`
 	}
 	if e = c.request(r.Context(), "GET", "/api/v1/health", nil, &health); e != nil {
+		c.clearVersionCache()
 		fail(w, e)
 		return
 	}
@@ -548,14 +636,35 @@ func (c *Client) createUser(w http.ResponseWriter, r *http.Request) {
 		Name  string `json:"name"`
 		Email string `json:"email"`
 	}
-	if decode(w, r, &b) != nil || !namePattern.MatchString(b.Name) || !validEmail(b.Email) {
+	if decode(w, r, &b) != nil || !namePattern.MatchString(b.Name) || (b.Email != "" && !validEmail(b.Email)) {
+		fail(w, validation)
+		return
+	}
+	payload := map[string]string{"name": b.Name}
+	if b.Email != "" {
+		payload["email"] = b.Email
+	}
+	var out struct {
+		User rawUser `json:"user"`
+	}
+	if e := c.request(r.Context(), "POST", "/api/v1/user", payload, &out); e != nil {
+		fail(w, e)
+		return
+	}
+	respond(w, 200, map[string]any{"user": normalizeUser(out.User)})
+}
+func (c *Client) renameUser(w http.ResponseWriter, r *http.Request, id string) {
+	var b struct {
+		Name string `json:"name"`
+	}
+	if decode(w, r, &b) != nil || !namePattern.MatchString(b.Name) {
 		fail(w, validation)
 		return
 	}
 	var out struct {
 		User rawUser `json:"user"`
 	}
-	if e := c.request(r.Context(), "POST", "/api/v1/user", map[string]string{"name": b.Name, "email": b.Email}, &out); e != nil {
+	if e := c.request(r.Context(), "POST", "/api/v1/user/"+id+"/rename/"+b.Name, nil, &out); e != nil {
 		fail(w, e)
 		return
 	}
@@ -694,20 +803,35 @@ func (c *Client) setRoutes(w http.ResponseWriter, r *http.Request, id string) {
 }
 func (c *Client) createKey(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		UserID   string `json:"userId"`
-		Name     string `json:"name"`
-		TTL      int    `json:"ttlDays"`
-		Reusable bool   `json:"reusable"`
+		UserID    string   `json:"userId"`
+		Name      string   `json:"name"`
+		TTL       int      `json:"ttlDays"`
+		Reusable  bool     `json:"reusable"`
+		Ephemeral bool     `json:"ephemeral"`
+		Tags      []string `json:"tags"`
 	}
-	if decode(w, r, &b) != nil || !validID(b.UserID) || len([]rune(b.Name)) == 0 || len([]rune(b.Name)) > 80 || strings.ContainsAny(b.Name, "\r\n\x00") || (b.TTL != 1 && b.TTL != 7 && b.TTL != 30) {
+	if decode(w, r, &b) != nil || !validID(b.UserID) || len([]rune(b.Name)) > 80 || strings.ContainsAny(b.Name, "\r\n\x00") || (b.TTL != 1 && b.TTL != 7 && b.TTL != 30) || len(b.Tags) > 64 {
 		fail(w, validation)
 		return
+	}
+	tags := []string{}
+	seen := map[string]bool{}
+	for _, t := range b.Tags {
+		if !strings.HasPrefix(t, "tag:") {
+			t = "tag:" + t
+		}
+		if !tagPattern.MatchString(t) || seen[t] {
+			fail(w, validation)
+			return
+		}
+		seen[t] = true
+		tags = append(tags, t)
 	}
 	expiry := time.Now().UTC().Add(time.Duration(b.TTL) * 24 * time.Hour).Format(time.RFC3339)
 	var out struct {
 		Key rawKey `json:"preAuthKey"`
 	}
-	payload := map[string]any{"user": b.UserID, "expiration": expiry, "reusable": b.Reusable, "ephemeral": false, "aclTags": []string{}}
+	payload := map[string]any{"user": b.UserID, "expiration": expiry, "reusable": b.Reusable, "ephemeral": b.Ephemeral, "aclTags": tags}
 	if e := c.request(r.Context(), "POST", "/api/v1/preauthkey", payload, &out); e != nil {
 		fail(w, e)
 		return

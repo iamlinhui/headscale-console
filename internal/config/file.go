@@ -16,10 +16,11 @@ type FileConfig struct {
 	Environment string `yaml:"environment"`
 	Demo        *bool  `yaml:"demo"`
 	Server      struct {
-		Host         string `yaml:"host"`
-		Port         *int   `yaml:"port"`
-		Origin       string `yaml:"origin"`
-		SecureCookie *bool  `yaml:"secure_cookie"`
+		Host           string   `yaml:"host"`
+		Port           *int     `yaml:"port"`
+		Origin         string   `yaml:"origin"`
+		SecureCookie   *bool    `yaml:"secure_cookie"`
+		TrustedProxies []string `yaml:"trusted_proxies"`
 	} `yaml:"server"`
 	Auth struct {
 		Username         string `yaml:"username"`
@@ -79,6 +80,7 @@ func LoadFile(filename string, lookup func(string) (string, bool)) (Config, erro
 	}
 	values := map[string]string{
 		"APP_ENV": f.Environment, "HOST": f.Server.Host, "CONSOLE_ORIGIN": f.Server.Origin,
+		"TRUSTED_PROXIES":  strings.Join(f.Server.TrustedProxies, ","),
 		"CONSOLE_USERNAME": f.Auth.Username, "CONSOLE_PASSWORD_HASH": f.Auth.PasswordHash, "CONSOLE_PASSWORD_HASH_FILE": resolve(f.Auth.PasswordHashFile),
 		"HEADSCALE_URL": f.Headscale.URL, "HEADSCALE_PUBLIC_URL": f.Headscale.PublicURL, "HEADSCALE_API_KEY": f.Headscale.APIKey, "HEADSCALE_API_KEY_FILE": resolve(f.Headscale.APIKeyFile), "HEADSCALE_POLICY_MODE": f.Headscale.PolicyMode,
 		"HEADSCALE_CONFIG_PATH": resolve(f.Configuration.Path), "CONFIG_TEST_EXECUTABLE": resolve(f.Configuration.TestExecutable), "APPLY_EXECUTABLE": resolve(f.Configuration.ApplyExecutable),

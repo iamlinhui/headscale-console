@@ -1,11 +1,11 @@
-# 唯一Docker部署入口：Headscale + Go管理端；Caddy沿用宿主现有配置。
+# 唯一 Docker 部署入口：Headscale + Go 管理端；反向代理沿用宿主现有配置（见 docs/deploy.md）。
 # 项目根目录：docker compose -f docs/headscale/docker-compose.yml pull headscale-console
 # 项目根目录：docker compose -f docs/headscale/docker-compose.yml up -d
-# 或进入本目录执行docker compose；不需要另一份Compose。
-# 不修改/清理Headscale原有data目录。发布前先备份并核对镜像版本。
+# 或进入本目录执行 docker compose；不需要另一份 Compose。
+# 不修改/清理 Headscale 原有 data 目录。发布前先备份并核对镜像版本。
 services:
   headscale:
-    image: headscale/headscale:0.29.7
+    image: headscale/headscale:0.29.9
     container_name: headscale
     command: serve
     restart: unless-stopped
@@ -19,6 +19,12 @@ services:
     ports:
       - "127.0.0.1:9981:9981"
       - "3478:3478/udp"
+    healthcheck:
+      test: ["CMD", "headscale", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   headscale-console:
     # 从Docker Hub拉取已发布镜像；服务器部署不需要项目源码。
@@ -27,11 +33,11 @@ services:
     command: ["-config", "/app/config.yaml"]
     restart: unless-stopped
     stop_grace_period: 100s
-    # 宿主Caddy将headscale.holmes.cn/admin/反代到此端口。
+    # 宿主 Caddy 将 headscale.example.com/admin/ 反代到此端口。
     ports:
       - "127.0.0.1:9983:3080"
     environment:
-      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-https://headscale.holmes.cn}
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-https://headscale.example.com}
     volumes:
       - type: bind
         source: ./web/config.docker.yaml
@@ -49,7 +55,8 @@ services:
       - console_password_hash
       - headscale_api_key
     depends_on:
-      - headscale
+      headscale:
+        condition: service_healthy
     read_only: true
     tmpfs:
       - /tmp

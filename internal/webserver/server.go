@@ -2,6 +2,8 @@
 package webserver
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -126,13 +128,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		output(w, 404, map[string]string{"error": "frontend_not_built"})
 		return
 	}
-	typ := mime.TypeByExtension(path.Ext(name))
+	ext := strings.ToLower(path.Ext(name))
+	typ := mime.TypeByExtension(ext)
 	if typ == "" {
 		typ = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", typ)
-	w.Header().Set("Cache-Control", "no-cache")
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(b)
+	if strings.HasPrefix(name, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
 	}
+	if r.Method == http.MethodHead {
+		return
+	}
+	compressible := ext == ".js" || ext == ".css" || ext == ".html" || ext == ".svg" || ext == ".json"
+	if compressible && len(b) >= 1024 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		if _, err := gz.Write(b); err == nil && gz.Close() == nil {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Vary", "Accept-Encoding")
+			_, _ = w.Write(buf.Bytes())
+			return
+		}
+	}
+	_, _ = w.Write(b)
 }

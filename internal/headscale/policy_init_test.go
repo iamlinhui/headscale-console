@@ -10,7 +10,7 @@ import (
 func TestDatabasePolicyCanBeInitializedOnlyForExactMissingRecord(t *testing.T) {
 	policy := ""
 	writes := 0
-	c := fixture(t, "0.29.7", "database", func(w http.ResponseWriter, r *http.Request) {
+	c := fixture(t, "0.29.9", "database", func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/v1/policy" && r.Method == "GET":
 			if policy == "" {
@@ -47,7 +47,7 @@ func TestDatabasePolicyCanBeInitializedOnlyForExactMissingRecord(t *testing.T) {
 }
 func TestDatabasePolicyDoesNotConvertOtherErrorsToEmpty(t *testing.T) {
 	for _, response := range []string{`{"code":2,"message":"database connection failed"}`, `{"code":13,"message":"permission denied"}`, `not json`} {
-		c := fixture(t, "0.29.7", "database", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500); w.Write([]byte(response)) })
+		c := fixture(t, "0.29.9", "database", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500); w.Write([]byte(response)) })
 		r := call(c, "GET", "/api/policy", "")
 		assertStatus(t, r, 502)
 	}

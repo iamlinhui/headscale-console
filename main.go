@@ -22,6 +22,27 @@ import (
 	"meshconsole/internal/webserver"
 )
 
+func runHealthcheck(configPath string) int {
+	port := 3080
+	if cfg, err := config.LoadFile(configPath, os.LookupEnv); err == nil && cfg.Port > 0 {
+		port = cfg.Port
+	} else if envPort := os.Getenv("PORT"); envPort != "" {
+		if n, err := strconv.Atoi(envPort); err == nil && n > 0 && n <= 65535 {
+			port = n
+		}
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) + "/api/health")
+	if err != nil {
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}
+
 func main() {
 	var cfg config.Config
 	var err error
@@ -41,9 +62,13 @@ func main() {
 	} else {
 		flags := flag.NewFlagSet("mesh-console", flag.ExitOnError)
 		configPath := flags.String("config", "config.yaml", "path to console YAML configuration")
+		healthcheck := flags.Bool("healthcheck", false, "probe local /api/health and exit 0 when healthy")
 		_ = flags.Parse(os.Args[1:])
 		if flags.NArg() != 0 {
-			log.Fatal("usage: mesh-console [-config config.yaml] or mesh-console preview")
+			log.Fatal("usage: mesh-console [-config config.yaml] [-healthcheck] or mesh-console preview")
+		}
+		if *healthcheck {
+			os.Exit(runHealthcheck(*configPath))
 		}
 		cfg, err = config.LoadFile(*configPath, os.LookupEnv)
 	}
@@ -52,11 +77,11 @@ func main() {
 	}
 	frontend, err := fs.Sub(webassets.Frontend, "static/dist")
 	if err != nil {
-		log.Fatal("embedded frontend unavailable")
+		log.Fatalf("embedded frontend unavailable: %v", err)
 	}
 	handler, err := webserver.New(cfg, frontend)
 	if err != nil {
-		log.Fatal("invalid server or upstream configuration")
+		log.Fatalf("invalid server or upstream configuration: %v", err)
 	}
 	server := &http.Server{Addr: net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)), Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 70 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 16}
 	stop := make(chan os.Signal, 1)
@@ -71,7 +96,7 @@ func main() {
 	}()
 	log.Printf("Go console listening on %s", server.Addr)
 	if err = server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatal("listener failed; check bind address and port")
+		log.Fatalf("listener failed on %s: %v", server.Addr, err)
 	}
 	<-shutdownDone
 }

@@ -2,6 +2,7 @@ package webserver
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -19,7 +20,7 @@ import (
 func TestGateAndStatic(t *testing.T) {
 	hash, _ := auth.HashPassword("integration-password")
 	cfg := config.Config{Host: "127.0.0.1", Port: 3080, Origin: "https://console.example.com", Username: "admin", PasswordHash: hash, Demo: true, SessionTTL: time.Hour, LoginRateLimit: 10, LoginRateWindow: time.Hour, PolicyMode: "file"}
-	front := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<h1>Mesh</h1>")}, "assets/app.js": &fstest.MapFile{Data: []byte("console.log('ok')")}}
+	front := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<h1>Mesh</h1>")}, "assets/app.js": &fstest.MapFile{Data: []byte("console.log('ok');\n" + strings.Repeat("//pad\n", 250))}}
 	h, e := New(cfg, fs.FS(front), auth.WithCaptchaFactory(func() (string, []byte, error) { return captcha.Generate("TEST") }))
 	if e != nil {
 		t.Fatal(e)
@@ -78,6 +79,33 @@ func TestGateAndStatic(t *testing.T) {
 			t.Fatal(p)
 		}
 	}
+	r = req("GET", "/assets/app.js", "", "", "")
+	if r.StatusCode != 200 || !strings.Contains(r.Header.Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable cache-control on asset, got %d %q", r.StatusCode, r.Header.Get("Cache-Control"))
+	}
+	r.Body.Close()
+
+	gr, _ := http.NewRequest("GET", ts.URL+"/assets/app.js", nil)
+	gr.Header.Set("Accept-Encoding", "gzip")
+	// Disable transparent decompression so we inspect the raw wire header.
+	rawClient := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	gres, gerr := rawClient.Do(gr)
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	defer gres.Body.Close()
+	if gres.Header.Get("Content-Encoding") != "gzip" || gres.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("expected gzip encoding, got %q / %q", gres.Header.Get("Content-Encoding"), gres.Header.Get("Vary"))
+	}
+	gzr, gerr := gzip.NewReader(gres.Body)
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	defer gzr.Close()
+	if out, _ := io.ReadAll(gzr); !bytes.Contains(out, []byte("console.log")) {
+		t.Fatal("corrupt gzip payload")
+	}
+
 	r = req("GET", "/assets/missing.js", "", "", "")
 	if r.StatusCode != 404 {
 		t.Fatal("missing asset fallback")

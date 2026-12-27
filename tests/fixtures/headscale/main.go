@@ -33,7 +33,7 @@ func main() {
 		encode := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		switch r.URL.Path {
 		case "/version":
-			encode(map[string]string{"version": "0.29.5"})
+			encode(map[string]string{"version": "0.29.9"})
 		case "/api/v1/auth/register":
 			var b map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&b)

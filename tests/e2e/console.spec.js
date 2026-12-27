@@ -40,7 +40,7 @@ test('登录失败、成功、刷新会话、退出与未认证接口保护', as
   await expect(page.getByRole('heading',{name:'登录控制台'})).toBeVisible()
   const status=await page.evaluate(async()=> (await fetch('/api/connection')).status);expect(status).toBe(401)
 })
-test('GIF 验证码换图、错误拦截与失败后刷新', async ({page}) => {
+test('图形验证码换图、错误拦截与失败后刷新', async ({page}) => {
   await page.goto('/')
   await fillCaptcha(page, 'WRONG')
   const first = await page.getByTestId('captcha-image').getAttribute('src')
@@ -51,8 +51,9 @@ test('GIF 验证码换图、错误拦截与失败后刷新', async ({page}) => {
   expect(challenge.captchaId).toMatch(/^[a-f0-9]{64}$/)
   await expect(page.getByTestId('login-captcha').locator('input')).toHaveValue('')
   await fillCaptcha(page, 'WRONG')
-  expect(await page.getByTestId('captcha-image').getAttribute('src')).toMatch(/^data:image\/gif;base64,/)
-  // Fixed TEST fixture can legitimately render identical bytes; random challenge ID still rotates.
+  const second = await page.getByTestId('captcha-image').getAttribute('src')
+  expect(second).toMatch(/^data:image\/gif;base64,/)
+  expect(second).not.toBe(first)
   await page.getByTestId('login-username').locator('input').fill('ui-test')
   await page.getByTestId('login-password').locator('input').fill('E2E-fixture-only!')
   await page.getByTestId('login-submit').click()

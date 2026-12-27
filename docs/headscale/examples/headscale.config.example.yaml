@@ -1,6 +1,6 @@
 # 可提交模板：复制到实际配置位置并替换域名/路径；不包含真实凭据。
 # Headscale服务端配置，容器路径 /etc/headscale/config.yaml。
-# 最终目标版本：Headscale v0.29.7。域名/端口/DERP/数据库保持原值。
+# 目标版本：Headscale v0.29.9（兼容 0.29.x）。域名/端口/DERP/数据库保持原值。
 # 策略改为database用于Web在线发布；部署前必须备份并核对当前策略。
 # 外部HTTPS由宿主Caddy终止；配置改变后经configtest再确认重启。
 

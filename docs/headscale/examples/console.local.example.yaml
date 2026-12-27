@@ -9,6 +9,7 @@ server:
   # Frontend hot-reload runs at 5173. For built-page preview change to 3080.
   origin: http://127.0.0.1:3080
   secure_cookie: false
+  trusted_proxies: []
 auth:
   username: admin
   password_hash: ""

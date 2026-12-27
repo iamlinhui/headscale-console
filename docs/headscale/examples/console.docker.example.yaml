@@ -9,6 +9,11 @@ server:
   port: 3080
   origin: https://headscale.example.com
   secure_cookie: true
+  # 仅信任宿主/Docker 网桥反代传入的 X-Forwarded-For，避免限流误伤全部用户。
+  trusted_proxies:
+    - 127.0.0.1/32
+    - 172.16.0.0/12
+    - 192.168.0.0/16
 auth:
   username: admin
   password_hash: ""
