@@ -2,19 +2,26 @@ name: Release
 
 # Push a tag like v1.2.3 (or v1.2.3-rc.1) to test, cross-compile the Go executables
 # (mesh-console + hash-password) and attach them, with SHA256SUMS, to a GitHub Release.
+# A manual run publishes a Release only when the "tag" input names an existing tag;
+# without it the run just produces build artifacts.
 # The multi-arch Docker image is pushed only when Docker Hub secrets are configured.
-# Manual runs from the Actions tab only produce build artifacts, unless started on a tag.
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish, e.g. v1.2.3. Leave empty to only build artifacts.'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -27,25 +34,34 @@ jobs:
     name: Test, build and publish GitHub Release
     runs-on: ubuntu-latest
     outputs:
+      tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       is_tag: ${{ steps.meta.outputs.is_tag }}
       has_docker_secrets: ${{ steps.docker_secrets.outputs.has }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Resolve version from ref
         id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.ref_type }}" != "tag" ]; then
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
             echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
             echo "is_tag=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          tag="$GITHUB_REF_NAME"
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::tag $tag must look like v1.2.3 or v1.2.3-rc.1"
             exit 1
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "is_tag=true" >> "$GITHUB_OUTPUT"
 
@@ -99,7 +115,7 @@ jobs:
         if: steps.meta.outputs.is_tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           extra=""
           if [[ "$TAG" == *-* ]]; then extra="--prerelease"; fi
@@ -118,6 +134,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -128,7 +146,7 @@ jobs:
       - name: Compute image tags
         id: tags
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.build.outputs.tag }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           tags="$DOCKER_IMAGE:$VERSION"
