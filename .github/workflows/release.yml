@@ -38,6 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       created: ${{ steps.ensure.outputs.created }}
+      tag: ${{ steps.ensure.outputs.tag }}
     steps:
       - name: Create the tag when it is missing
         id: ensure
@@ -45,16 +46,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::tag $TAG must look like v1.2.3 or v1.2.3-rc.1"
+          tag="$TAG"
+          [[ "$tag" == v* ]] || tag="v$tag"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::tag $tag must look like v1.2.3 or v1.2.3-rc.1"
             exit 1
           fi
-          api="https://api.github.com/repos/$GITHUB_REPOSITORY/git/ref"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY/git"
           status=$(curl -sS -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            "$api/tags/$TAG")
+            "$api/ref/tags/$tag")
           case "$status" in
             200)
               echo "created=false" >> "$GITHUB_OUTPUT"
@@ -64,13 +68,13 @@ jobs:
                 -H "Authorization: Bearer $GH_TOKEN" \
                 -H "Accept: application/vnd.github+json" \
                 -H "X-GitHub-Api-Version: 2022-11-28" \
-                "$api" \
-                -d "{\"ref\":\"refs/tags/$TAG\",\"sha\":\"$GITHUB_SHA\"}"
+                "$api/refs" \
+                -d "{\"ref\":\"refs/tags/$tag\",\"sha\":\"$GITHUB_SHA\"}"
               echo "created=true" >> "$GITHUB_OUTPUT"
-              echo "::notice::created tag $TAG at $GITHUB_SHA; the tag push now runs the release workflow"
+              echo "::notice::created tag $tag at $GITHUB_SHA; the tag push now runs the release workflow"
               ;;
             *)
-              echo "::error::unexpected status $status while checking tag $TAG"
+              echo "::error::unexpected status $status while checking tag $tag"
               exit 1
               ;;
           esac
@@ -89,12 +93,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.ensure-tag.outputs.tag || github.ref }}
 
       - name: Resolve version from ref
         id: meta
         env:
-          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_TAG: ${{ needs.ensure-tag.outputs.tag || inputs.tag }}
         run: |
           if [ "${{ github.ref_type }}" = "tag" ]; then
             tag="$GITHUB_REF_NAME"
@@ -183,7 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.build.outputs.tag || github.ref }}
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
