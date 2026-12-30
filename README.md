@@ -1,20 +1,22 @@
 # Headscale Console
 
-基于 **Vue 3 + Naive UI + Go** 的 Headscale 管理控制台。开发期前后端分离，生产构建将前端嵌入 Go 二进制，单二进制或单容器镜像提供页面与同源 API。
+English | [简体中文](README.zh.md)
 
-> 生产部署（Docker Compose、Caddy/Nginx、systemd、镜像构建与排障）请查阅 **[部署文档](docs/deploy.md)**。
+A Headscale management console built with **Vue 3 + Naive UI + Go**. Frontend and backend are separated during development; a production build embeds the frontend into the Go binary, so a single binary or container image serves both the UI and the same-origin API.
 
-## 核心特性
+> For production deployment (Docker Compose, Caddy/Nginx, systemd, image builds and troubleshooting), see the **[Deployment Guide](docs/deploy.md)**.
 
-- **资源管理**：设备、用户、子网路由与设备预授权密钥管理，支持 Auth ID 注册（Headscale `0.29.x`）。
-- **访问策略**：ACL / Grants 源码编辑、服务端校验、差异预览与发布（需 `0.29.x` + `database` 模式）。
-- **安全登录**：独立账号密码（`scrypt` 哈希）、高清动态 GIF 验证码（每帧随机缺省一位字符）、HttpOnly 会话 Cookie、CSRF 防护与请求限流。
-- **响应式界面**：桌面端可折叠侧栏、移动端 H5 设备卡片，Clean Blue 浅色控制台风格。
-- **版本适配**：兼容 Headscale **`0.28.x` / `0.29.x`**，部署模板固定 **`v0.29.9`**。DNS / MagicDNS 默认**只读**查看。
+## Key Features
 
-## 快速体验（演示模式）
+- **Resource management**: devices, users, subnet routes and device pre-auth keys, including Auth ID registration (Headscale `0.29.x`).
+- **Access policies**: ACL / Grants source editing, server-side validation, diff preview and publishing (requires `0.29.x` + `database` mode).
+- **Secure sign-in**: dedicated username and password (`scrypt` hash), high-definition animated GIF captcha (one random character missing in every frame), HttpOnly session cookie, CSRF protection and request rate limiting.
+- **Responsive UI**: collapsible sidebar on desktop, H5 device cards on mobile, Clean Blue light console theme.
+- **Version support**: compatible with Headscale **`0.28.x` / `0.29.x`**; deployment templates pin **`v0.29.9`**. DNS / MagicDNS is **read-only** by default.
 
-需要 **Go 1.26+**、**Node 22+**、**pnpm 10**。在项目根目录执行：
+## Quick Start (Demo Mode)
+
+Requires **Go 1.26+**, **Node 22+** and **pnpm 10**. Run from the project root:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -22,31 +24,31 @@ pnpm build
 pnpm preview
 ```
 
-打开 <http://127.0.0.1:3080/>，终端会输出临时账号与随机密码，输入图中验证码即可体验。演示模式不连接真实 Headscale，重启后密码会重新生成。
+Open <http://127.0.0.1:3080/>. The terminal prints a temporary account and a random password; enter the captcha shown in the image to try the console. Demo mode does not connect to a real Headscale, and the password is regenerated on every restart.
 
-## 本地连接真实 Headscale
+## Connecting to a Real Headscale Locally
 
-### 1. 生成配置与密码哈希
+### 1. Generate the config and password hash
 
 ```powershell
 Copy-Item config.example.yaml config.yaml
 pnpm hash-password
 ```
 
-将输出的 `scrypt$...` 哈希填入 `auth.password_hash`（或保存至受保护文件并配置 `password_hash_file`，两者不要同时填写）。
+Put the printed `scrypt$...` hash into `auth.password_hash` (or save it to a protected file and set `password_hash_file`; do not fill in both).
 
-### 2. 创建 Headscale 管理 API Key
+### 2. Create a Headscale management API key
 
-在部署 Headscale 的服务器上执行：
+On the server that runs Headscale:
 
 ```sh
 docker exec headscale headscale version
 docker exec headscale headscale apikeys create --expiration 90d
 ```
 
-将管理 Key 保存为单行文本文件（例如 `secrets/headscale-api-key.secret`），不要放入前端代码或提交 Git。
+Save the management key as a single-line text file (for example `secrets/headscale-api-key.secret`). Never put it in frontend code or commit it to Git.
 
-### 3. 修改 `config.yaml`
+### 3. Edit `config.yaml`
 
 ```yaml
 environment: development
@@ -58,7 +60,7 @@ server:
   secure_cookie: false
 auth:
   username: admin
-  password_hash: "填写生成的 scrypt 哈希"
+  password_hash: "paste the generated scrypt hash"
   password_hash_file: ""
 headscale:
   url: https://headscale.example.com
@@ -73,81 +75,83 @@ configuration:
   apply_executable: ""
 ```
 
-说明：
-- `demo: false` 才请求真实数据；连接失败不会回退到模拟数据。
-- `headscale.url` 为 Go 后端可达的地址；`public_url` 为客户端访问的公网 HTTPS 地址（不含 `/admin`）。
-- `policy_mode` 必须与 Headscale 实际运行模式一致。
-- 环境变量优先于 YAML 配置（`环境变量 > YAML > 默认值`）。
+Notes:
 
-### 4. 启动
+- Only `demo: false` requests real data; there is no fallback to mock data when the connection fails.
+- `headscale.url` is the address the Go backend can reach; `public_url` is the public HTTPS address clients use (without `/admin`).
+- `policy_mode` must match the mode Headscale actually runs in.
+- Environment variables take precedence over YAML (`environment variable > YAML > default`).
+
+### 4. Start
 
 ```sh
 pnpm build
 go run . -config config.yaml
 ```
 
-打开 <http://127.0.0.1:3080/> 登录查看真实数据。
+Open <http://127.0.0.1:3080/> and sign in to see real data.
 
-## 开发调试
+## Development
 
-1. 将 `config.yaml` 中的 `server.origin` 设为 `http://127.0.0.1:5173`。
-2. 终端一启动后端：`go run . -config config.yaml`。
-3. 终端二启动前端：`pnpm dev`。
-4. 浏览器打开 <http://127.0.0.1:5173/>（Vite 会将 `/api` 代理至 Go 的 `3080` 端口）。
+1. Set `server.origin` in `config.yaml` to `http://127.0.0.1:5173`.
+2. Terminal 1 — start the backend: `go run . -config config.yaml`.
+3. Terminal 2 — start the frontend: `pnpm dev`.
+4. Open <http://127.0.0.1:5173/> (Vite proxies `/api` to the Go server on port `3080`).
 
-> 若请求验证码返回 `403`，请确认浏览器访问地址与 `server.origin` 完全一致（勿混用 `localhost` 与 `127.0.0.1`）。
+> If the captcha request returns `403`, make sure the browser address matches `server.origin` exactly (do not mix `localhost` and `127.0.0.1`).
 
-## 客户端接入方式
+## Client Onboarding
 
-普通设备安装官方 Tailscale 客户端，接入 **Headscale 公网地址**（不要填写 `/admin` 或管理 API Key）：
+Install the official Tailscale client on the device and point it at the **public Headscale address** (do not append `/admin` and do not use the management API key):
 
-### 方式一：浏览器注册（Auth ID）
+### Option 1: Browser registration (Auth ID)
 
-| 系统 | 设置入口 |
+| Platform | Where to set it |
 |---|---|
-| Android | 设置 → Accounts → 三点菜单 → Use an alternate server |
-| iOS / iPadOS | 账号 → Log in → 选项菜单 → Use custom coordination server |
-| macOS | Option 点击菜单栏图标 → Debug → Custom Login Server → Add Account |
+| Android | Settings → Accounts → three-dot menu → Use an alternate server |
+| iOS / iPadOS | Account → Log in → options menu → Use custom coordination server |
+| macOS | Option-click the menu bar icon → Debug → Custom Login Server → Add Account |
 | Windows / Linux | `tailscale login --login-server=https://headscale.example.com` |
 
-客户端显示 `hskey-authreq-...` 后，管理员在控制台「添加设备」中粘贴 Auth ID 并选择所属用户即可完成注册。
+Once the client shows `hskey-authreq-...`, paste the Auth ID into "Add Device" in the console and pick the owning user to finish registration.
 
-### 方式二：设备预授权密钥
+### Option 2: Device pre-auth key
 
-在控制台「认证密钥」页面创建预授权密钥后执行：
+Create a pre-auth key on the console's "Auth Keys" page, then run:
 
 ```sh
 tailscale up --login-server=https://headscale.example.com --auth-key=YOUR_DEVICE_AUTH_KEY
 ```
 
-接入后可使用 `tailscale status` 与 `tailscale ip -4` 检查状态。
+After connecting, use `tailscale status` and `tailscale ip -4` to check the state.
 
-## 构建与测试
+## Build and Test
 
 ```sh
-pnpm build:all       # 构建前端并嵌入 Go 二进制（输出至 build/bin/）
-go test ./...        # 运行 Go 单元测试
-go vet ./...         # 静态检查
-pnpm test:ui         # Playwright 端到端测试（需本机 Chrome）
+pnpm build:all       # build the frontend and embed it into the Go binary (output to build/bin/)
+go test ./...        # run Go unit tests
+go vet ./...         # static checks
+pnpm test:ui         # Playwright end-to-end tests (requires local Chrome)
 ```
 
-## 目录结构
+## Project Layout
 
 ```text
-frontend/                  Vue 3 源码、样式与 Vite 配置
-internal/                  Go 后端（认证、验证码、配置、Headscale 客户端、HTTP 服务）
-cmd/hash-password/         密码哈希生成工具
-main.go                    Go 服务入口
-config.example.yaml        本地配置模板
-deploy/docker/Dockerfile   多阶段生产镜像构建文件
-deploy/env.example         环境变量参考模板
-docs/deploy.md             完整生产部署文档
-docs/headscale/            Docker Compose 与脱敏配置模板（examples/）
-tests/                     集成测试、模拟服务与 Playwright E2E 测试
+frontend/                  Vue 3 sources, styles and Vite config
+internal/                  Go backend (auth, captcha, config, Headscale client, HTTP server)
+cmd/hash-password/         password hash generator
+main.go                    Go service entry point
+config.example.yaml        local config template
+deploy/docker/Dockerfile   multi-stage production image build
+deploy/env.example         environment variable reference template
+docs/deploy.md             full production deployment guide (English)
+docs/deploy.zh.md          full production deployment guide (Chinese)
+docs/headscale/            Docker Compose and redacted config templates (examples/)
+tests/                     integration tests, mock services and Playwright E2E tests
 ```
 
-## 已知边界
+## Known Limitations
 
-- 上游 Headscale REST API 无原子 CAS；进程内互斥锁与版本哈希可降低并发冲突，但请避免多端同时修改策略或路由。
-- 会话、验证码与预览令牌保存在单实例内存中，重启后失效。
-- 默认不挂载 Docker socket，不提供跨容器重启或 DNS 主配置热写入。
+- The upstream Headscale REST API has no atomic CAS. An in-process mutex and a version hash reduce concurrent conflicts, but avoid editing policies or routes from several places at once.
+- Sessions, captchas and preview tokens live in single-instance memory and are lost on restart.
+- The Docker socket is not mounted by default; there is no cross-container restart and no hot write to the main DNS config.
